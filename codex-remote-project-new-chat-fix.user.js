@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codex Web 远程项目新建对话修复 (Issue #68363)
 // @namespace    https://github.com/openai/codex/issues/68363
-// @version      1.1.0
+// @version      1.2.0
 // @description  修复 Codex Web Remote Control 从已连接项目侧边栏点击“新建对话”时因缺少 prefillRemoteExecutionHostId/prefillExecutionRootPaths 导致提示“Select a project to continue”的问题。零轮询、零 MutationObserver，不影响浏览器性能。
 // @author       codex-web-fix
 // @match        https://chatgpt.com/*
@@ -17,6 +17,7 @@
   const GLOBAL_STATE_KEY = 'codex.browser.globalState';
   const PATCH_FLAG = '__codexRemoteProjectFixInstalled__';
   const BADGE_ID = 'codex-remote-project-indicator';
+  const MENU_ID = 'codex-remote-project-menu';
 
   // 防止重复注入
   if (typeof window !== 'undefined' && window[PATCH_FLAG]) {
@@ -270,17 +271,67 @@
   }
 
   /**
-   * 在首页输入框上方挂载/更新极简的当前远程项目指示胶囊，非首页时自动移除。
-   * 仅在路由切换或加载完成时按需调用，零后台轮询。
+   * 主动切换到指定的远程项目：更新 history.state.usr 并重载一次使官方草稿生效
+   * @param {{ id: string, hostId: string, remotePath: string, label?: string }} proj
+   */
+  function switchToRemoteProject(proj) {
+    if (!proj || typeof history === 'undefined') return;
+    lastSelectedRemoteProjectId = proj.id;
+    const cur = history.state && typeof history.state === 'object' ? history.state : {};
+    const curUsr = cur.usr && typeof cur.usr === 'object' ? cur.usr : {};
+    const nextState = {
+      ...cur,
+      usr: {
+        ...curUsr,
+        focusComposerNonce: Date.now(),
+        sidebarProjectChat: true,
+        prefillRemoteExecutionHostId: proj.hostId,
+        prefillExecutionRootPaths: [proj.remotePath],
+      },
+    };
+    if (origReplaceState) {
+      origReplaceState.call(history, nextState, '', '/');
+    } else {
+      history.replaceState(nextState, '', '/');
+    }
+    window.location.reload();
+  }
+
+  /**
+   * 将项目选择器定位到输入框正上方左对齐（找不到输入框时回落到顶部居中）
+   * @param {HTMLElement} badge
+   */
+  function positionProjectBadge(badge) {
+    const editor = document.querySelector('[contenteditable="true"], textarea');
+    const composerBox = editor?.closest('form') || editor?.parentElement;
+    if (composerBox) {
+      const rect = composerBox.getBoundingClientRect();
+      if (rect.width > 100 && rect.top > 40) {
+        badge.style.top = `${Math.max(8, Math.round(rect.top - 34))}px`;
+        badge.style.left = `${Math.round(rect.left + 8)}px`;
+        badge.style.transform = 'none';
+        return;
+      }
+    }
+    badge.style.top = '12px';
+    badge.style.left = '50%';
+    badge.style.transform = 'translateX(-50%)';
+  }
+
+  /**
+   * 在首页输入框正上方挂载/更新极简的远程项目选择器（支持点击下拉切换任意远程项目），
+   * 非首页时自动移除。仅在加载、路由切换或窗口尺寸变化时按需调用，零后台轮询。
    * @param {number} [retriesLeft=8]
    */
   function syncProjectBadge(retriesLeft = 8) {
     if (typeof document === 'undefined') return;
     const existing = document.getElementById(BADGE_ID);
-    const info = resolveActiveRemoteProjectDisplay(history.state, window.location.pathname);
+    const existingMenu = document.getElementById(MENU_ID);
+    const isHome = isHomeDraftUrl(null, window.location.pathname);
 
-    if (!info) {
+    if (!isHome || remoteProjectsById.size === 0) {
       if (existing) existing.remove();
+      if (existingMenu) existingMenu.remove();
       return;
     }
 
@@ -291,37 +342,120 @@
       return;
     }
 
-    const badge = existing || document.createElement('div');
+    const activeInfo = resolveActiveRemoteProjectDisplay(history.state, window.location.pathname);
+    const badge = existing || document.createElement('button');
+
     if (!existing) {
       badge.id = BADGE_ID;
+      badge.type = 'button';
       badge.style.cssText = [
         'position:fixed',
-        'top:12px',
-        'left:50%',
-        'transform:translateX(-50%)',
         'z-index:50',
         'display:inline-flex',
         'align-items:center',
         'gap:6px',
         'max-width:60vw',
-        'padding:4px 12px',
+        'padding:4px 10px',
         'border-radius:9999px',
-        'border:1px solid color-mix(in srgb, currentColor 18%, transparent)',
-        'background:color-mix(in srgb, Canvas 88%, currentColor 6%)',
+        'border:1px solid color-mix(in srgb, currentColor 16%, transparent)',
+        'background:color-mix(in srgb, Canvas 90%, currentColor 5%)',
         'backdrop-filter:blur(8px)',
+        'color:inherit',
         'font-size:12px',
         'line-height:1.4',
+        'cursor:pointer',
         'user-select:none',
         'white-space:nowrap',
         'overflow:hidden',
         'text-overflow:ellipsis',
-        'pointer-events:auto',
       ].join(';');
+
+      badge.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const oldMenu = document.getElementById(MENU_ID);
+        if (oldMenu) {
+          oldMenu.remove();
+          return;
+        }
+        const menu = document.createElement('div');
+        menu.id = MENU_ID;
+        const rect = badge.getBoundingClientRect();
+        menu.style.cssText = [
+          'position:fixed',
+          `top:${Math.round(rect.bottom + 6)}px`,
+          `left:${Math.round(rect.left)}px`,
+          'z-index:60',
+          'min-width:220px',
+          'max-width:360px',
+          'max-height:260px',
+          'overflow-y:auto',
+          'padding:4px',
+          'border-radius:10px',
+          'border:1px solid color-mix(in srgb, currentColor 18%, transparent)',
+          'background:Canvas',
+          'color:CanvasText',
+          'box-shadow:0 8px 24px rgba(0,0,0,0.18)',
+          'font-size:12px',
+        ].join(';');
+
+        for (const proj of remoteProjectsById.values()) {
+          const item = document.createElement('button');
+          item.type = 'button';
+          const name = proj.label || proj.remotePath.split('/').filter(Boolean).pop() || proj.remotePath;
+          const isCurrent = activeInfo && activeInfo.remotePath === proj.remotePath;
+          item.style.cssText = [
+            'display:flex',
+            'flex-direction:column',
+            'align-items:flex-start',
+            'width:100%',
+            'padding:6px 10px',
+            'border:none',
+            'border-radius:6px',
+            'background:' + (isCurrent ? 'color-mix(in srgb, currentColor 10%, transparent)' : 'transparent'),
+            'color:inherit',
+            'text-align:left',
+            'cursor:pointer',
+          ].join(';');
+          const titleEl = document.createElement('span');
+          titleEl.style.fontWeight = '500';
+          titleEl.textContent = `${isCurrent ? '✓ ' : ''}📁 ${name}`;
+          const pathEl = document.createElement('span');
+          pathEl.style.cssText = 'opacity:0.65;font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+          pathEl.textContent = proj.remotePath;
+          item.append(titleEl, pathEl);
+          item.addEventListener('click', (e) => {
+            e.stopPropagation();
+            menu.remove();
+            switchToRemoteProject(proj);
+          });
+          menu.appendChild(item);
+        }
+
+        document.body.appendChild(menu);
+        const closeMenu = () => {
+          menu.remove();
+          document.removeEventListener('click', closeMenu);
+        };
+        setTimeout(() => document.addEventListener('click', closeMenu), 0);
+      });
+
       document.body.appendChild(badge);
     }
 
-    badge.title = `${info.label} (${info.remotePath})`;
-    badge.textContent = `📁 ${info.label} · ${info.remotePath}`;
+    if (activeInfo) {
+      badge.title = `${activeInfo.label} (${activeInfo.remotePath})`;
+      badge.textContent = `📁 ${activeInfo.label} ▾`;
+    } else {
+      badge.title = '选择远程项目';
+      badge.textContent = '📁 选择项目 ▾';
+    }
+
+    positionProjectBadge(badge);
+
+    // 若编辑器尚未渲染完成，短暂重试几次以对齐输入框上方
+    if (!document.querySelector('[contenteditable="true"], textarea') && retriesLeft > 0) {
+      setTimeout(() => syncProjectBadge(retriesLeft - 1), 400);
+    }
   }
 
   /**
@@ -431,6 +565,10 @@
 
     window.addEventListener('popstate', () => syncProjectBadge(4));
     window.addEventListener('load', () => syncProjectBadge(12));
+    window.addEventListener('resize', () => {
+      const b = document.getElementById(BADGE_ID);
+      if (b) positionProjectBadge(b);
+    }, { passive: true });
 
     // 2. 被动监听 IndexedDB 写入：仅当写入 codex.browser.globalState 时增量更新缓存
     if (typeof IDBObjectStore !== 'undefined' && IDBObjectStore.prototype.put) {
