@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codex Web 远程项目新建对话修复 (Issue #68363)
 // @namespace    https://github.com/openai/codex/issues/68363
-// @version      1.4.0
+// @version      1.4.1
 // @description  修复 Codex Web Remote Control 从已连接项目侧边栏点击“新建对话”时因缺少 prefillRemoteExecutionHostId/prefillExecutionRootPaths 导致提示“Select a project to continue”的问题。零轮询、零 MutationObserver，不影响浏览器性能。
 // @author       codex-web-fix
 // @match        https://chatgpt.com/*
@@ -314,14 +314,15 @@
       el.id = BADGE_ID;
       el.style.cssText = [
         'position:fixed',
-        'right:16px',
-        'bottom:16px',
+        'top:10px',
+        'left:50%',
+        'transform:translateX(-50%)',
         'z-index:50',
         'display:inline-flex',
         'align-items:center',
         'gap:6px',
-        'max-width:340px',
-        'padding:5px 11px',
+        'max-width:60vw',
+        'padding:4px 12px',
         'border-radius:9999px',
         'border:1px solid color-mix(in srgb, currentColor 14%, transparent)',
         'background:color-mix(in srgb, Canvas 90%, currentColor 4%)',
@@ -329,9 +330,9 @@
         'color:CanvasText',
         'font-size:12px',
         'line-height:1.4',
-        'opacity:0.85',
+        'opacity:0.88',
         'user-select:none',
-        'pointer-events:auto',
+        'pointer-events:none',
         'white-space:nowrap',
         'overflow:hidden',
         'text-overflow:ellipsis',
