@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codex Web 远程项目新建对话修复 (Issue #68363)
 // @namespace    https://github.com/openai/codex/issues/68363
-// @version      1.3.1
+// @version      1.3.2
 // @description  修复 Codex Web Remote Control 从已连接项目侧边栏点击“新建对话”时因缺少 prefillRemoteExecutionHostId/prefillExecutionRootPaths 导致提示“Select a project to continue”的问题。零轮询、零 MutationObserver，不影响浏览器性能。
 // @author       codex-web-fix
 // @match        https://chatgpt.com/*
@@ -349,8 +349,8 @@
       });
       if (envBtn) {
         const er = envBtn.getBoundingClientRect();
-        bar.style.top = `${Math.round(er.top + (er.height - 26) / 2)}px`;
-        bar.style.left = `${Math.round(er.right + 10)}px`;
+        bar.style.top = `${Math.round(er.top + (er.height - 24) / 2 - 4)}px`;
+        bar.style.left = `${Math.round(er.right + 14)}px`;
         bar.style.transform = 'none';
         return;
       }
@@ -437,13 +437,20 @@
       'overflow:hidden',
       'text-overflow:ellipsis',
     ].join(';');
+    const folderSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+    const chevronSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.7"><polyline points="6 9 12 15 18 9"/></svg>';
+    const labelSpan = document.createElement('span');
+    labelSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
     if (activeInfo) {
       projBtn.title = `${activeInfo.label} (${activeInfo.remotePath})`;
-      projBtn.textContent = `📁 ${activeInfo.label} ⌄`;
+      labelSpan.textContent = activeInfo.label;
     } else {
       projBtn.title = '选择远程项目';
-      projBtn.textContent = '📁 选择项目 ⌄';
+      labelSpan.textContent = '选择项目';
     }
+    projBtn.insertAdjacentHTML('beforeend', folderSvg);
+    projBtn.appendChild(labelSpan);
+    projBtn.insertAdjacentHTML('beforeend', chevronSvg);
 
     projBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
