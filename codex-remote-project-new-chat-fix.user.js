@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codex Web 远程项目新建对话修复 (Issue #68363)
 // @namespace    https://github.com/openai/codex/issues/68363
-// @version      1.3.3
+// @version      1.4.0
 // @description  修复 Codex Web Remote Control 从已连接项目侧边栏点击“新建对话”时因缺少 prefillRemoteExecutionHostId/prefillExecutionRootPaths 导致提示“Select a project to continue”的问题。零轮询、零 MutationObserver，不影响浏览器性能。
 // @author       codex-web-fix
 // @match        https://chatgpt.com/*
@@ -17,7 +17,6 @@
   const GLOBAL_STATE_KEY = 'codex.browser.globalState';
   const PATCH_FLAG = '__codexRemoteProjectFixInstalled__';
   const BADGE_ID = 'codex-remote-project-indicator';
-  const MENU_ID = 'codex-remote-project-menu';
   const MODE_STORAGE_KEY = 'codex_web_fix_reload_mode'; // 'auto' | 'manual'
 
   /**
@@ -296,218 +295,83 @@
   }
 
   /**
-   * 主动切换到指定的远程项目：更新 history.state.usr 并重载一次使官方草稿生效
-   * @param {{ id: string, hostId: string, remotePath: string, label?: string }} proj
+   * 独立的极简悬浮提示组件：仅在首页新建远程项目消息时在右下角显示当前项目名与路径，
+   * 切到已有对话或非远程项目时自动隐藏。不侵入官方 DOM，零后台轮询。
    */
-  function switchToRemoteProject(proj) {
-    if (!proj || typeof history === 'undefined') return;
-    lastSelectedRemoteProjectId = proj.id;
-    const cur = history.state && typeof history.state === 'object' ? history.state : {};
-    const curUsr = cur.usr && typeof cur.usr === 'object' ? cur.usr : {};
-    const nextState = {
-      ...cur,
-      usr: {
-        ...curUsr,
-        focusComposerNonce: Date.now(),
-        sidebarProjectChat: true,
-        prefillRemoteExecutionHostId: proj.hostId,
-        prefillExecutionRootPaths: [proj.remotePath],
-      },
-    };
-    if (origReplaceState) {
-      origReplaceState.call(history, nextState, '', '/');
-    } else {
-      history.replaceState(nextState, '', '/');
+  function createProjectOverlayWidget() {
+    let el = null;
+
+    function ensureElement() {
+      if (el && el.isConnected) return el;
+      const existing = document.getElementById(BADGE_ID);
+      if (existing) {
+        el = existing;
+        return el;
+      }
+      if (!document.body) return null;
+
+      el = document.createElement('div');
+      el.id = BADGE_ID;
+      el.style.cssText = [
+        'position:fixed',
+        'right:16px',
+        'bottom:16px',
+        'z-index:50',
+        'display:inline-flex',
+        'align-items:center',
+        'gap:6px',
+        'max-width:340px',
+        'padding:5px 11px',
+        'border-radius:9999px',
+        'border:1px solid color-mix(in srgb, currentColor 14%, transparent)',
+        'background:color-mix(in srgb, Canvas 90%, currentColor 4%)',
+        'backdrop-filter:blur(8px)',
+        'color:CanvasText',
+        'font-size:12px',
+        'line-height:1.4',
+        'opacity:0.85',
+        'user-select:none',
+        'pointer-events:auto',
+        'white-space:nowrap',
+        'overflow:hidden',
+        'text-overflow:ellipsis',
+        'box-shadow:0 2px 10px rgba(0,0,0,0.08)',
+      ].join(';');
+      document.body.appendChild(el);
+      return el;
     }
-    window.location.reload();
+
+    function hide() {
+      const node = el || document.getElementById(BADGE_ID);
+      if (node) node.remove();
+      el = null;
+    }
+
+    function render(retriesLeft = 6) {
+      if (typeof document === 'undefined') return;
+      const info = resolveActiveRemoteProjectDisplay(history.state, window.location.pathname);
+      if (!info) {
+        hide();
+        return;
+      }
+      const node = ensureElement();
+      if (!node) {
+        if (retriesLeft > 0) {
+          setTimeout(() => render(retriesLeft - 1), 300);
+        }
+        return;
+      }
+      node.title = `${info.label} (${info.remotePath})`;
+      node.textContent = `📁 ${info.label} · ${info.remotePath}`;
+    }
+
+    return { render, hide };
   }
 
-  /**
-   * 查找输入框上方紧邻的官方环境按钮（如“默认环境”/“shine”），用于直接挂载到其同一 flex 容器内
-   * @returns {HTMLButtonElement | null}
-   */
-  function findOfficialEnvButton() {
-    const editor = document.querySelector('[contenteditable="true"], textarea');
-    const composerBox = editor?.closest('form') || editor?.parentElement;
-    if (!composerBox) return null;
-    const boxRect = composerBox.getBoundingClientRect();
-    const buttons = Array.from(document.querySelectorAll('button'));
-    return (
-      buttons.find((b) => {
-        if (b.id === BADGE_ID || b.closest(`#${BADGE_ID}`)) return false;
-        const r = b.getBoundingClientRect();
-        return (
-          r.width > 20 &&
-          r.height > 14 &&
-          r.height < 48 &&
-          r.bottom <= boxRect.top + 8 &&
-          r.top >= boxRect.top - 64 &&
-          r.left >= boxRect.left - 20 &&
-          r.right <= boxRect.right
-        );
-      }) || null
-    );
-  }
+  const projectOverlay = createProjectOverlayWidget();
 
-  /**
-   * 将项目选择器直接挂载进官方环境按钮所在的同一容器，并复用其原生 className，
-   * 实现 100% 原生同行对齐与深浅色主题融合；仅在加载或路由切换时按需调用，零后台轮询。
-   * @param {number} [retriesLeft=8]
-   */
-  function syncProjectBadge(retriesLeft = 8) {
-    if (typeof document === 'undefined') return;
-    const existing = document.getElementById(BADGE_ID);
-    const existingMenu = document.getElementById(MENU_ID);
-    const isHome = isHomeDraftUrl(null, window.location.pathname);
-
-    if (!isHome || remoteProjectsById.size === 0) {
-      if (existing) existing.remove();
-      if (existingMenu) existingMenu.remove();
-      return;
-    }
-
-    const envBtn = findOfficialEnvButton();
-    if (!envBtn || !envBtn.parentElement) {
-      if (retriesLeft > 0) {
-        setTimeout(() => syncProjectBadge(retriesLeft - 1), 400);
-      }
-      return;
-    }
-
-    const activeInfo = resolveActiveRemoteProjectDisplay(history.state, window.location.pathname);
-    const projBtn = existing || document.createElement('button');
-
-    if (!existing) {
-      projBtn.id = BADGE_ID;
-      projBtn.type = 'button';
-      // 直接复用官方环境按钮的 className，保持字体、行高、间距、hover 态完全一致
-      if (envBtn.className) {
-        projBtn.className = envBtn.className;
-      }
-      projBtn.style.cssText = 'display:inline-flex;align-items:center;gap:5px;max-width:42vw;cursor:pointer;outline:none;margin-left:6px';
-
-      projBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const oldMenu = document.getElementById(MENU_ID);
-        if (oldMenu) {
-          oldMenu.remove();
-          return;
-        }
-        const menu = document.createElement('div');
-        menu.id = MENU_ID;
-        const rect = projBtn.getBoundingClientRect();
-        menu.style.cssText = [
-          'position:fixed',
-          `top:${Math.round(rect.bottom + 6)}px`,
-          `left:${Math.round(rect.left)}px`,
-          'z-index:60',
-          'min-width:240px',
-          'max-width:380px',
-          'max-height:300px',
-          'overflow-y:auto',
-          'padding:6px',
-          'border-radius:12px',
-          'border:1px solid color-mix(in srgb, currentColor 15%, transparent)',
-          'background:Canvas',
-          'color:CanvasText',
-          'box-shadow:0 8px 24px rgba(0,0,0,0.16)',
-          'font-size:12px',
-        ].join(';');
-
-        const curActive = resolveActiveRemoteProjectDisplay(history.state, window.location.pathname);
-        for (const proj of remoteProjectsById.values()) {
-          const item = document.createElement('button');
-          item.type = 'button';
-          const name = proj.label || proj.remotePath.split('/').filter(Boolean).pop() || proj.remotePath;
-          const isCurrent = curActive && curActive.remotePath === proj.remotePath;
-          item.style.cssText = [
-            'display:flex',
-            'flex-direction:column',
-            'align-items:flex-start',
-            'width:100%',
-            'padding:6px 10px',
-            'border:none',
-            'border-radius:8px',
-            'background:' + (isCurrent ? 'color-mix(in srgb, currentColor 10%, transparent)' : 'transparent'),
-            'color:inherit',
-            'text-align:left',
-            'cursor:pointer',
-          ].join(';');
-          const titleEl = document.createElement('span');
-          titleEl.style.fontWeight = '500';
-          titleEl.textContent = `${isCurrent ? '✓ ' : ''}📁 ${name}`;
-          const pathEl = document.createElement('span');
-          pathEl.style.cssText = 'opacity:0.65;font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-          pathEl.textContent = proj.remotePath;
-          item.append(titleEl, pathEl);
-          item.addEventListener('click', (e) => {
-            e.stopPropagation();
-            menu.remove();
-            switchToRemoteProject(proj);
-          });
-          menu.appendChild(item);
-        }
-
-        const divider = document.createElement('div');
-        divider.style.cssText = 'height:1px;margin:6px 4px;background:color-mix(in srgb, currentColor 12%, transparent)';
-        menu.appendChild(divider);
-
-        const mode = getReloadMode();
-        const modeBtn = document.createElement('button');
-        modeBtn.type = 'button';
-        modeBtn.style.cssText = [
-          'display:flex',
-          'align-items:center',
-          'justify-content:space-between',
-          'width:100%',
-          'padding:6px 10px',
-          'border:none',
-          'border-radius:8px',
-          'background:transparent',
-          'color:inherit',
-          'font-size:11px',
-          'opacity:0.8',
-          'cursor:pointer',
-        ].join(';');
-        modeBtn.textContent = mode === 'auto'
-          ? '模式：自动重载（点击切为手动）'
-          : '模式：手动不重载（点击切为自动）';
-        modeBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          setReloadMode(mode === 'auto' ? 'manual' : 'auto');
-          menu.remove();
-          syncProjectBadge(0);
-        });
-        menu.appendChild(modeBtn);
-
-        document.body.appendChild(menu);
-        const closeMenu = () => {
-          menu.remove();
-          document.removeEventListener('click', closeMenu);
-        };
-        setTimeout(() => document.addEventListener('click', closeMenu), 0);
-      });
-    }
-
-    projBtn.textContent = '';
-    const folderSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-    const chevronSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;opacity:0.7"><polyline points="6 9 12 15 18 9"/></svg>';
-    const labelSpan = document.createElement('span');
-    labelSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-    if (activeInfo) {
-      projBtn.title = `${activeInfo.label} (${activeInfo.remotePath})`;
-      labelSpan.textContent = activeInfo.label;
-    } else {
-      projBtn.title = '选择远程项目';
-      labelSpan.textContent = '选择项目';
-    }
-    projBtn.insertAdjacentHTML('beforeend', folderSvg);
-    projBtn.appendChild(labelSpan);
-    projBtn.insertAdjacentHTML('beforeend', chevronSvg);
-
-    if (projBtn.parentElement !== envBtn.parentElement) {
-      envBtn.insertAdjacentElement('afterend', projBtn);
-    }
+  function syncProjectBadge(retriesLeft = 6) {
+    projectOverlay.render(retriesLeft);
   }
 
   /**
