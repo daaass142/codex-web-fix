@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Codex Web 远程项目新建对话修复 (Issue #68363)
 // @namespace    https://github.com/openai/codex/issues/68363
-// @version      1.3.0
+// @version      1.3.1
 // @description  修复 Codex Web Remote Control 从已连接项目侧边栏点击“新建对话”时因缺少 prefillRemoteExecutionHostId/prefillExecutionRootPaths 导致提示“Select a project to continue”的问题。零轮询、零 MutationObserver，不影响浏览器性能。
 // @author       codex-web-fix
 // @match        https://chatgpt.com/*
@@ -323,24 +323,47 @@
   }
 
   /**
-   * 将项目选择器定位到输入框正上方左对齐（找不到输入框时回落到顶部居中）
-   * @param {HTMLElement} badge
+   * 将项目选择器精准对齐到官方环境选择器（如“默认环境”/“shine”）右侧同行；
+   * 若未找到环境按钮，则放到输入框容器正上方偏右，绝不遮挡官方文字。
+   * @param {HTMLElement} bar
    */
-  function positionProjectBadge(badge) {
+  function positionProjectBadge(bar) {
     const editor = document.querySelector('[contenteditable="true"], textarea');
     const composerBox = editor?.closest('form') || editor?.parentElement;
     if (composerBox) {
-      const rect = composerBox.getBoundingClientRect();
-      if (rect.width > 100 && rect.top > 40) {
-        badge.style.top = `${Math.max(8, Math.round(rect.top - 34))}px`;
-        badge.style.left = `${Math.round(rect.left + 8)}px`;
-        badge.style.transform = 'none';
+      const boxRect = composerBox.getBoundingClientRect();
+      // 查找输入框上方紧邻的官方环境按钮（位于 boxRect.top 上方 60px 以内）
+      const buttons = Array.from(document.querySelectorAll('button'));
+      const envBtn = buttons.find((b) => {
+        if (b.id === BADGE_ID || b.closest(`#${BADGE_ID}`)) return false;
+        const r = b.getBoundingClientRect();
+        return (
+          r.width > 20 &&
+          r.height > 14 &&
+          r.height < 48 &&
+          r.bottom <= boxRect.top + 8 &&
+          r.top >= boxRect.top - 64 &&
+          r.left >= boxRect.left - 20 &&
+          r.right <= boxRect.right
+        );
+      });
+      if (envBtn) {
+        const er = envBtn.getBoundingClientRect();
+        bar.style.top = `${Math.round(er.top + (er.height - 26) / 2)}px`;
+        bar.style.left = `${Math.round(er.right + 10)}px`;
+        bar.style.transform = 'none';
+        return;
+      }
+      if (boxRect.width > 100 && boxRect.top > 70) {
+        bar.style.top = `${Math.max(8, Math.round(boxRect.top - 68))}px`;
+        bar.style.left = `${Math.round(boxRect.left + 12)}px`;
+        bar.style.transform = 'none';
         return;
       }
     }
-    badge.style.top = '12px';
-    badge.style.left = '50%';
-    badge.style.transform = 'translateX(-50%)';
+    bar.style.top = '12px';
+    bar.style.left = '50%';
+    bar.style.transform = 'translateX(-50%)';
   }
 
   /**
@@ -377,31 +400,21 @@
         'z-index:50',
         'display:inline-flex',
         'align-items:center',
-        'gap:10px',
-        'max-width:70vw',
-        'padding:4px 12px',
-        'border-radius:12px',
-        'border:1px solid color-mix(in srgb, currentColor 12%, transparent)',
-        'background:color-mix(in srgb, Canvas 94%, currentColor 3%)',
-        'backdrop-filter:blur(8px)',
+        'max-width:50vw',
+        'height:26px',
+        'padding:0',
+        'background:transparent',
         'color:inherit',
         'font-size:13px',
         'line-height:1.4',
         'user-select:none',
-        'box-shadow:0 1px 4px rgba(0,0,0,0.06)',
       ].join(';');
       document.body.appendChild(bar);
     }
 
     bar.textContent = '';
 
-    // 1. 设备标签（简洁展示当前远程主机）
-    const hostSpan = document.createElement('span');
-    hostSpan.style.cssText = 'display:inline-flex;align-items:center;gap:4px;opacity:0.75;font-size:12px;white-space:nowrap';
-    hostSpan.textContent = '💻 Remote';
-    bar.appendChild(hostSpan);
-
-    // 2. 项目下拉按钮（类似截图中的 📁 shein-erp-vps ⌄）
+    // 紧贴官方环境按钮右侧的极简项目下拉按钮（无多余边框与遮挡）
     const projBtn = document.createElement('button');
     projBtn.type = 'button';
     projBtn.style.cssText = [
@@ -409,13 +422,16 @@
       'align-items:center',
       'gap:5px',
       'max-width:42vw',
-      'padding:2px 6px',
+      'height:26px',
+      'padding:0 8px',
       'border:none',
-      'border-radius:6px',
+      'outline:none',
+      'border-radius:8px',
       'background:transparent',
       'color:inherit',
+      'opacity:0.8',
       'font-size:13px',
-      'font-weight:500',
+      'font-weight:400',
       'cursor:pointer',
       'white-space:nowrap',
       'overflow:hidden',
